@@ -10,6 +10,7 @@ import {
     saveAnnotatedPdf, annotatedFilename, AnnotatorSaveError,
     type PageSnapshot, type SaveResult,
 } from '../utils/annotator-save';
+import { INKNEXORA_PENS, saveInkNexoraPdf } from '../utils/annotator-save/inknexora';
 import type { PdfPageRef } from './PdfPage';
 
 import './PdfViewer.css';
@@ -294,7 +295,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({ onLoad }) => {
         return notices;
     };
 
-    const handleDownload = async () => {
+    const handleDownload = async (forInkNexora = false) => {
         const sourceBytes = sourceBytesRef.current;
         if (!pdfDoc || !sourceBytes) return;
         // A ref rather than the `isSaving` state: a second click can arrive
@@ -336,27 +337,29 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({ onLoad }) => {
                 }
             }
 
-            const result = await saveAnnotatedPdf({ sourceBytes, pages });
+            const result = forInkNexora ? null : await saveAnnotatedPdf({ sourceBytes, pages });
+            const bytes = result?.bytes ?? await saveInkNexoraPdf({ sourceBytes, pages });
 
             // The last gate before anything leaves this function. The bytes may
             // be perfectly good and still belong to nobody.
             if (!owns()) return;
 
-            const blob = new Blob([result.bytes.slice().buffer as ArrayBuffer], { type: 'application/pdf' });
+            const blob = new Blob([bytes.slice().buffer as ArrayBuffer], { type: 'application/pdf' });
             objectUrl = URL.createObjectURL(blob);
             const link = document.createElement('a');
             link.href = objectUrl;
-            link.download = annotatedFilename(sourceNameRef.current);
+            const filename = annotatedFilename(sourceNameRef.current);
+            link.download = forInkNexora ? filename.replace(/_annotated\.pdf$/, '_inknexora.pdf') : filename;
             document.body.appendChild(link);
             link.click();
             link.remove();
 
-            setSaveNotice(describeSaveWarnings(result));
+            setSaveNotice(result ? describeSaveWarnings(result) : ['書き出したPDFをInkNexoraで開くと、ペン加筆を清書できます。']);
         } catch (err) {
             console.error('Annotated save failed:', err);
             // A refusal belongs to its run too: showing it after the user has
             // moved on is an explanation of something they can no longer see.
-            if (owns()) setSaveNotice([describeSaveFailure(err)]);
+            if (owns()) setSaveNotice([forInkNexora && err instanceof Error && !(err instanceof AnnotatorSaveError) ? err.message : describeSaveFailure(err)]);
         } finally {
             if (objectUrl) URL.revokeObjectURL(objectUrl);
             if (saveRunRef.current === run) savingRef.current = false;
@@ -706,8 +709,19 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({ onLoad }) => {
                             </div>
                         </div>
 
-                        <button onClick={handleDownload} disabled={isSaving} title="Download Annotated PDF" data-usage-target="annotator-save" style={{ marginLeft: 'auto' }}>
+                        <button onClick={() => void handleDownload()} disabled={isSaving} title="Download Annotated PDF" data-usage-target="annotator-save" style={{ marginLeft: 'auto' }}>
                             <Download size={20} />
+                        </button>
+                        <select
+                            aria-label="InkNexoraのペン色"
+                            value={INKNEXORA_PENS.some(pen => pen.value.toLowerCase() === color.toLowerCase()) ? color.toUpperCase() : ''}
+                            onChange={(event) => setColor(event.target.value)}
+                        >
+                            <option value="" disabled>InkNexoraのペン色</option>
+                            {INKNEXORA_PENS.map(pen => <option key={pen.value} value={pen.value}>{pen.name}</option>)}
+                        </select>
+                        <button type="button" onClick={() => void handleDownload(true)} disabled={isSaving}>
+                            InkNexora用PDF
                         </button>
                     </div>
 
