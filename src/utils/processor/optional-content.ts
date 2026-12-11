@@ -35,14 +35,26 @@
  *   a page's /Resources or /Properties not a dictionary → refuse
  *   a page's content, or a Form XObject it paints, leaving BMC/BDC open, an
  *   EMC with nothing open, or content that cannot be read to the end
- *                                             → refuse (`marked-content.ts`)
+ *                                             → that page is left as it was, with
+ *                                               no overlay, and named (RF-LS-01);
+ *                                               if no page is left, or the decode
+ *                                               limit is passed → refuse
+ *                                               (`marked-content.ts`)
+ *
+ * Skipping a page is safe for the layer structure: the group is one entry in
+ * the document's `/OCProperties`, and a page that never names it in its
+ * content simply has nothing in it. A skipped page's content and resources are
+ * not touched — except that pages sharing one `/Resources` dictionary with a
+ * drawn page see the drawn page's `/Properties` entry for the group, which
+ * their content does not use.
  */
 import {
     PDFArray, PDFDict, PDFHexString, PDFName, PDFOperator, PDFOperatorNames, PDFRef, PDFString,
 } from 'pdf-lib';
 import type { PDFDocument, PDFPage } from 'pdf-lib';
 import { PLAN_STATUS, ProcessorError } from './contracts';
-import { checkPageMarkedContent } from './marked-content';
+import { checkPagesMarkedContent } from './marked-content';
+import type { SkippedPage } from './marked-content';
 
 /** What the new layer is called in a viewer's layer list. */
 export const OVERLAY_LAYER_NAME = 'PDF ArchiTools 半透明オーバーレイ';
@@ -60,9 +72,13 @@ export interface OptionalContentFacts {
     /**
      * Whether every page's content was read and leaves no marked content open.
      * `unchecked` when the caller did not ask (Optimizer v2 reads facts from a
-     * document it has already parsed, and never adds a layer).
+     * document it has already parsed, and never adds a layer). `partial` when
+     * some pages could not be proven closed: the overlay goes on the others,
+     * and `skippedPages` names the ones it does not (RF-LS-01).
      */
-    pageContent: 'closed' | 'unchecked';
+    pageContent: 'closed' | 'partial' | 'unchecked';
+    /** The pages the overlay would not be drawn on, and why. Empty unless `partial`. */
+    skippedPages: SkippedPage[];
 }
 
 interface Readable {
@@ -201,30 +217,38 @@ export function inspectOptionalContent(
         const readable = readOptionalContent(doc);
         checkPageProperties(doc);
         let pageContent: OptionalContentFacts['pageContent'] = 'unchecked';
+        let skippedPages: SkippedPage[] = [];
         if (scanPageContent) {
-            const content = checkPageMarkedContent(doc);
+            const content = checkPagesMarkedContent(doc);
             if (!content.ok) throw new OptionalContentUnreadable(content.reason);
-            pageContent = 'closed';
+            skippedPages = content.skipped;
+            pageContent = skippedPages.length > 0 ? 'partial' : 'closed';
         }
-        if (!readable) return { state: 'none', groupCount: 0, reason: null, pageContent };
-        return { state: 'read', groupCount: readable.ocgs.size(), reason: null, pageContent };
+        if (!readable) return { state: 'none', groupCount: 0, reason: null, pageContent, skippedPages };
+        return { state: 'read', groupCount: readable.ocgs.size(), reason: null, pageContent, skippedPages };
     } catch (error) {
         const reason = error instanceof OptionalContentUnreadable
             ? error.message
             : 'レイヤー設定を読み取れませんでした。';
-        return { state: 'unreadable', groupCount: 0, reason, pageContent: 'unchecked' };
+        return { state: 'unreadable', groupCount: 0, reason, pageContent: 'unchecked', skippedPages: [] };
     }
 }
 
 /**
- * The runner's own check of the page content, before anything is drawn.
+ * The runner's own check of the page content, before anything is drawn: the
+ * 1-based pages the overlay may go on, and the ones it may not (RF-LS-01).
+ * Refuses when no page may take it, or the decode limit is passed.
  *
  * `beforeStream` is the run's cancellation check; a cancellation comes out of
  * here as itself, not as a refusal.
  */
-export function assertPageContentClosed(doc: PDFDocument, beforeStream?: () => void): void {
-    const content = checkPageMarkedContent(doc, { beforeStream });
+export function pagesForOverlay(
+    doc: PDFDocument,
+    beforeStream?: () => void,
+): { closedPages: number[]; skipped: SkippedPage[] } {
+    const content = checkPagesMarkedContent(doc, { beforeStream });
     if (!content.ok) throw unsafe(content.reason);
+    return { closedPages: content.closedPages, skipped: content.skipped };
 }
 
 /** A name no existing layer has, so the two can be told apart in a layer list. */
@@ -318,8 +342,9 @@ function propertiesKeyFor(doc: PDFDocument, page: PDFPage, ref: PDFRef): PDFName
  * pdf-lib wraps the page's own content in `q … Q` before anything is appended.
  * That restores the graphics state and nothing else: it does **not** close
  * marked content. The marked content here sits at the top level only because
- * `assertPageContentClosed` has already read the page's content and found
- * every `BMC`/`BDC` closed (RF-IR01-01). Annotations — which are not page
+ * `pagesForOverlay` has already read this page's content and found
+ * every `BMC`/`BDC` closed (RF-IR01-01); a page it could not prove so is
+ * never drawn on (RF-LS-01). Annotations — which are not page
  * content — still draw above it.
  */
 export function drawInGroup(doc: PDFDocument, page: PDFPage, ref: PDFRef, draw: () => void): void {

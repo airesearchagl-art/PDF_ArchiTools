@@ -277,7 +277,7 @@ function emptyFacts(sourceBytes: number): SourceFacts {
         hasAppliedSignature: false,
         formInspectionState: 'no-form',
         formError: null,
-        optionalContent: { state: 'none', groupCount: 0, reason: null, pageContent: 'unchecked' },
+        optionalContent: { state: 'none', groupCount: 0, reason: null, pageContent: 'unchecked', skippedPages: [] },
         pages: [],
     };
 }

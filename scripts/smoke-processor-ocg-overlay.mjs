@@ -95,6 +95,13 @@ try {
         if (f.expect === 'ready') {
             check(`${f.name}: 半透明レイヤ追加 is ready`, plan.status === 'READY' && plan.optionalContent.state !== 'unreadable',
                 `${plan.status} oc:${plan.optionalContent.state}`);
+        } else if (f.expect === 'partial') {
+            const skipped = plan.optionalContent.skippedPages ?? [];
+            check(`${f.name}: 半透明レイヤ追加 is ready, naming the pages it leaves as they were (${f.skipped.join(',')})`,
+                plan.status === 'READY' && plan.optionalContent.pageContent === 'partial'
+                && JSON.stringify(skipped.map((p) => p.page)) === JSON.stringify(f.skipped)
+                && skipped.every((p) => p.reason.startsWith(`${p.page}ページ目`) && p.reason.includes(f.reason)),
+                `${plan.status} ${JSON.stringify(skipped)}`);
         } else {
             check(`${f.name}: refused as ${f.expect}, saying why`,
                 plan.status === f.expect && plan.reason.includes('レイヤー') && plan.reason.includes(f.reason),
@@ -119,7 +126,8 @@ try {
 
     // ---- 1b. the page's own marked content (RF-IR01-01) ----------------------
     console.log('\n=== 1b. page content left open (RF-IR01-01) ===');
-    const mcRefused = corpus.files.filter((f) => (f.name.startsWith('mc-') || f.name.startsWith('form-')) && f.expect !== 'ready');
+    const mcRefused = corpus.files.filter((f) => (f.name.startsWith('mc-') || f.name.startsWith('form-') || f.name.startsWith('pages-'))
+        && f.expect !== 'ready' && f.expect !== 'partial');
     for (const f of mcRefused) {
         const unplanned = await call('runUnplanned', f.name, { color: '#ffffff', opacity: 0.5 });
         check(`${f.name}: the runner on its own refuses with ${f.expect} and returns no PDF`,
@@ -214,6 +222,67 @@ try {
             check(`${name}: every existing layer switched the other way, the new layer still only adds the overlay`,
                 overlayHolds(pixelsFlipped), summary(pixelsFlipped));
         }
+    }
+
+    // ---- 1c. a page that cannot be proven closed is skipped (RF-LS-01) --------
+    console.log('\n=== 1c. pages left as they were (RF-LS-01) ===');
+    const dpOk = await call('scan', 'mc-inline-dp-dict-ok');
+    check('an inline image whose /DP is a dictionary (nested) is read to its end', dpOk.ok === true, dpOk.reason ?? '');
+    const partials = corpus.files.filter((f) => f.expect === 'partial');
+    check('the corpus has the pages-left-as-they-were cases', partials.length >= 3, partials.map((f) => f.name).join(','));
+    for (const f of partials) {
+        const key = `${f.name}-out`;
+        const ran = await call('runReport', f.name, { color: '#ffffff', opacity: 0.5 }, key);
+        check(`${f.name}: runs and reports the pages it left as they were`,
+            ran.ran && JSON.stringify(ran.skippedPages.map((p) => p.page)) === JSON.stringify(f.skipped)
+            && ran.skippedPages.every((p) => p.reason.includes(f.reason)),
+            JSON.stringify(ran.skippedPages ?? ran.reason));
+        const s0 = await call('structure', f.name);
+        const s1 = await call('structure', key);
+        const ref = s1.oc.groupRefs.at(-1);
+        const drawn = s1.pages.map((_, i) => i + 1).filter((n) => !f.skipped.includes(n));
+        const usesGroup = (p) => p.streams.some((st) => /\/OC \/PATOverlay\d* BDC/.test(st));
+        check(`${f.name}: exactly one new layer, after the existing ones`,
+            s1.groups.length === s0.groups.length + 1 && s1.groups.at(-1).name === NAME && s1.groups.at(-1).visible
+            && JSON.stringify(s1.groups.slice(0, s0.groups.length)) === JSON.stringify(s0.groups),
+            s1.groups.map((g) => `${g.name}:${g.visible}`).join(' | '));
+        check(`${f.name}: the skipped pages' content and layer references are exactly as before`,
+            f.skipped.every((n) => JSON.stringify(s1.pages[n - 1].streams) === JSON.stringify(s0.pages[n - 1].streams)
+                && JSON.stringify(s1.pages[n - 1].properties) === JSON.stringify(s0.pages[n - 1].properties)
+                && !usesGroup(s1.pages[n - 1])));
+        check(`${f.name}: every other page names the new group once and draws the overlay`,
+            drawn.every((n) => usesGroup(s1.pages[n - 1])
+                && Object.values(s1.pages[n - 1].properties).filter((v) => v.ref === ref).length === 1));
+        check(`${f.name}: searchable text is unchanged`, JSON.stringify(s1.text) === JSON.stringify(s0.text));
+        const pixels = await call('overlay', f.name, key, NAME, { color: '#ffffff', opacity: 0.5, pages: drawn });
+        check(`${f.name}: on the drawn pages, off is the page before and on is the overlay`,
+            pixels.length === drawn.length && overlayHolds(pixels), summary(pixels));
+        for (const n of f.skipped) {
+            const same = await call('same', f.name, key, n, {}, { [NAME]: true });
+            check(`${f.name}: page ${n}, with the new layer on, looks exactly as it did`,
+                same.sameSize && same.diffPixels === 0, `${same.diffPixels} px`);
+        }
+        const facade = await call('facade', f.name, { color: '#ffffff', opacity: 0.5 }, `facade:${f.name}`);
+        check(`${f.name}: processLayer runs too`, facade.ran === true, facade.reason ?? '');
+    }
+    {
+        const bdc = await call('structure', 'pages-unclosed-bdc-skip-out');
+        const p2 = bdc.pages[1].streams.join('\n');
+        check('the overlay is never drawn after a page that leaves an OFF layer open',
+            !/PATOverlay/.test(p2) && (p2.match(/\bBDC\b/g) ?? []).length === 1);
+        const all = await call('scanPages', 'pages-all-skip');
+        check('a document none of whose pages can be proven closed is refused, naming both',
+            all.ok === false && all.skipped.length === 2 && all.reason.includes('1ページ目'), all.reason);
+        const full = await call('scanPages', 'pages-inline-dp-skip');
+        check('page by page: closed pages and skipped pages are told apart',
+            full.ok === true && JSON.stringify(full.closedPages) === '[1,3]' && full.skipped.length === 1,
+            JSON.stringify(full.closedPages));
+        const tight = await call('scanPages', 'pages-inline-dp-skip', { limit: 64 });
+        probe('the decode limit still stops the whole document, page by page too',
+            tight.ok === false && tight.reason.includes('上限'), tight.reason);
+        const strict = await call('scan', 'pages-inline-dp-skip');
+        check('the strict check still answers with the first page it cannot prove closed',
+            strict.ok === false && strict.page === 2, strict.reason);
     }
 
     // ---- 2. a document without layers, five kinds of page --------------------
