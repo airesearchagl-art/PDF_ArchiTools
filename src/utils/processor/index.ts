@@ -58,20 +58,26 @@ export {
 export { marginInPlace } from './margin-transform';
 export { OVERLAY_LAYER_NAME, inspectOptionalContent } from './optional-content';
 export type { OptionalContentFacts } from './optional-content';
-export { MAX_FORM_CHECKS, MAX_FORM_DEPTH, MAX_PAGE_CONTENT_SCAN_BYTES, checkPageMarkedContent } from './marked-content';
-export type { MarkedContentCheck, MarkedContentOptions } from './marked-content';
+export {
+    MAX_FORM_CHECKS, MAX_FORM_DEPTH, MAX_PAGE_CONTENT_SCAN_BYTES, checkPageMarkedContent, checkPagesMarkedContent,
+} from './marked-content';
+export type {
+    MarkedContentCheck, MarkedContentOptions, PageMarkedContentCheck, SkippedPage,
+} from './marked-content';
 export type { MarginOptions } from './margin-transform';
 export {
     runFlatten,
     runLayer,
+    runLayerWithReport,
     runOptimizeLossless,
     runMargin,
     runBoth,
+    runBothWithReport,
     readbackMetadata,
     pageCountOf,
     rotationsOf,
 } from './runners';
-export type { FlattenSettings, LayerSettings } from './runners';
+export type { FlattenSettings, LayerResult, LayerSettings } from './runners';
 export {
     runOptimizeV2,
     preflightOptimize,

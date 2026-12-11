@@ -26,9 +26,9 @@ import {
     planWholeJob,
     publishBatch,
     readSourceFacts,
-    runBoth,
+    runBothWithReport,
     runFlatten,
-    runLayer,
+    runLayerWithReport,
     runMargin,
     runOptimizeV2,
     snapshotKey,
@@ -36,7 +36,7 @@ import {
     withConfirmation,
 } from '../../utils/processor';
 import type {
-    FileResult, OptimizeSummary, Plan, PlanStatus, ProcessorOperation, RunSnapshot, RunToken, StructureLoss,
+    FileResult, OptimizeSummary, Plan, PlanStatus, ProcessorOperation, RunSnapshot, RunToken, SkippedPage, StructureLoss,
 } from '../../utils/processor';
 import type { Ceilings } from '../../utils/processor';
 
@@ -71,7 +71,15 @@ interface ProcessFile {
     summary?: NormalizeSummary;
     titleBlockSummary?: TitleBlockSummary;
     optimizeSummary?: OptimizeSummary;
+    /**
+     * 半透明レイヤ追加: the pages left as they were, without the overlay,
+     * because their content could not be proven safe to draw after (RF-LS-01).
+     */
+    layerSkippedPages?: SkippedPage[];
 }
+
+/** "21ページ目" or "21, 35, 36ページ目". */
+const pageList = (pages: SkippedPage[]) => `${pages.map(p => p.page).join(', ')}ページ目`;
 
 /** 最適化 v2 handles one PDF per run (D-028 Stage 1). */
 const OPTIMIZE_SINGLE_FILE_REASON = '最適化 v2 は現在1ファイルずつ処理します。'
@@ -212,7 +220,7 @@ export function PdfTools() {
         const token = ownership.current.begin(snapshot);
         setIsProcessing(true);
         setBatchNote(null);
-        setFiles(prev => prev.map(f => ({ ...f, status: 'planning', progress: 5, code: undefined, reason: undefined, summary: undefined, titleBlockSummary: undefined, optimizeSummary: undefined })));
+        setFiles(prev => prev.map(f => ({ ...f, status: 'planning', progress: 5, code: undefined, reason: undefined, summary: undefined, titleBlockSummary: undefined, optimizeSummary: undefined, layerSkippedPages: undefined })));
 
         // The output ceiling can be lowered by the address bar and never raised,
         // so a gate can drive the built application into a publication its own
@@ -324,6 +332,7 @@ export function PdfTools() {
                     let suffix = SUFFIX[activeTool];
                     let summary: NormalizeSummary | undefined;
                     let titleBlockSummary: TitleBlockSummary | undefined;
+                    let layerSkippedPages: SkippedPage[] | undefined;
 
                     if (activeTool === 'title-block-update') {
                         if (!templateReady || !template) {
@@ -344,16 +353,20 @@ export function PdfTools() {
                         summary = normalized.summary;
                         suffix = summary.filenameSuffix;
                     } else if (activeTool === 'layer') {
-                        out = await runLayer(bytes, { color: layerColor, opacity: layerOpacity }, token);
+                        const layered = await runLayerWithReport(bytes, { color: layerColor, opacity: layerOpacity }, token);
+                        out = layered.bytes;
+                        layerSkippedPages = layered.skippedPages;
                     } else if (activeTool === 'monochrome') {
                         out = await runFlatten(bytes, 'monochrome', { dpi: monoDpi, contrast: monoContrast }, token);
                     } else if (activeTool === 'both') {
-                        out = await runBoth(
+                        const layered = await runBothWithReport(
                             bytes,
                             { dpi: monoDpi, contrast: monoContrast },
                             { color: layerColor, opacity: layerOpacity },
                             token,
                         );
+                        out = layered.bytes;
+                        layerSkippedPages = layered.skippedPages;
                     } else if (activeTool === 'margin') {
                         out = await runMargin(bytes, { scale: marginScale, position: marginPosition }, token);
                     } else {
@@ -415,7 +428,9 @@ export function PdfTools() {
                         name: row.file.name,
                         status: FILE_RESULT.SUCCEEDED,
                         code: 'SUCCEEDED',
-                        reason: '完了しました。',
+                        reason: layerSkippedPages && layerSkippedPages.length > 0
+                            ? `完了しました（${pageList(layerSkippedPages)}はレイヤーを追加せず、元のまま残しました）。`
+                            : '完了しました。',
                         bytes: out,
                         outputName,
                     });
@@ -428,6 +443,7 @@ export function PdfTools() {
                         reason: results[results.length - 1].reason,
                         summary,
                         titleBlockSummary,
+                        layerSkippedPages,
                     });
                 } catch (error) {
                     const isProcessorError = error instanceof ProcessorError;
@@ -749,6 +765,18 @@ export function PdfTools() {
                                     {' / '}画像 {f.optimizeSummary.rewrittenImages} 件を無損失で再圧縮、
                                     {f.optimizeSummary.unchangedImages} 件はそのまま
                                     {' / '}画質・解像度の変更: なし
+                                </div>
+                            )}
+                            {f.layerSkippedPages && f.layerSkippedPages.length > 0 && (
+                                <div className="file-summary file-warning" data-layer-skipped-pages="">
+                                    {pageList(f.layerSkippedPages)}はレイヤーを追加せず、元のまま残しました。
+                                    ほかのページには追加しています。
+                                    <details>
+                                        <summary>理由を見る</summary>
+                                        <ul>
+                                            {f.layerSkippedPages.map(p => <li key={p.page}>{p.reason}</li>)}
+                                        </ul>
+                                    </details>
                                 </div>
                             )}
                             {f.reason && f.status !== 'succeeded' && (

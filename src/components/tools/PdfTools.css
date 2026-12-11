@@ -117,6 +117,20 @@
     line-height: 1.5;
 }
 
+/* 半透明レイヤ追加で、レイヤーを追加せずに残したページの知らせ */
+.file-summary.file-warning {
+    color: #ffcc80;
+}
+
+.file-summary.file-warning details {
+    margin-top: 2px;
+}
+
+.file-summary.file-warning ul {
+    margin: 4px 0 0;
+    padding-left: 18px;
+}
+
 /* The panel scrolls on its own, so 実行開始 at its foot is reachable in a low
    window without making the window taller; the main area keeps its own
    scroll. The extra room at the foot keeps the button clear of the version
