@@ -196,7 +196,7 @@ try {
         return out;
     });
     console.log(`  ${JSON.stringify(versions)}`);
-    check('PDF加工 shows v1.5.1', versions.processor === '1.5.1', JSON.stringify(versions));
+    check('PDF加工 shows v1.5.2', versions.processor === '1.5.2', JSON.stringify(versions));
     check('PDFテキスト化 shows v1.7.0', versions.textifier === '1.7.0', JSON.stringify(versions));
     check('図面管理 shows v0.3.0', versions['drawing-set'] === '0.3.0', JSON.stringify(versions));
     check('every tool header shows a version', TOOLS.every((t) => versions[t]), JSON.stringify(versions));
@@ -461,13 +461,16 @@ try {
         .filter((s) => s.includes('最近の更新')));
     const banner = banners[0] ?? '';
     check('there is one 最近の更新 banner', banners.length === 1, `${banners.length}`);
-    // The newest date (2026/12/17) is PDF抽出・統合 2.0.15 alone, so it alone is in 最近の更新.
-    const newest = { tool: 'PDF抽出・統合', version: '2.0.15', key: 'splitMerge', heading: 'レイヤーを含む一部のPDFで抽出・統合の対応を改善', phrase: 'レイヤー一覧に登録されていないレイヤーを含む一部のPDF', header: 'split-merge' };
-    {
+    // The newest date (2026/12/17) has PDF加工 1.5.2 and PDF抽出・統合 2.0.15, in that order, and both are in 最近の更新.
+    const newestEntries = [
+        { tool: 'PDF加工', version: '1.5.2', key: 'tools', heading: '半透明レイヤ追加で、確かめられないページだけ元のまま残して続行', phrase: 'そのページだけレイヤーを追加せずに元のまま残し', header: 'processor' },
+        { tool: 'PDF抽出・統合', version: '2.0.15', key: 'splitMerge', heading: 'レイヤーを含む一部のPDFで抽出・統合の対応を改善', phrase: 'レイヤー一覧に登録されていないレイヤーを含む一部のPDF', header: 'split-merge' },
+    ];
+    for (const [offset, newest] of newestEntries.entries()) {
         const heads = entryOf(newest.tool, newest.version);
         const declared = declaredOf(newest.key);
         check(`${newest.tool}: header, current version and latest history agree`,
-            heads.length === 1 && releaseHeads[0] === heads[0] && heads[0].startsWith('2026/12/17')
+            heads.length === 1 && releaseHeads[offset] === heads[0] && heads[0].startsWith('2026/12/17')
             && versions[newest.header] === newest.version && declared?.[1] === newest.version && declared?.[2] === '2026/12/17', heads[0]);
         check(`${newest.tool}: its change is described in both the banner and its release entry`,
             banner.includes(`${newest.tool}：${newest.heading}（v${newest.version}）`)
@@ -477,14 +480,14 @@ try {
     const previous = [
         { tool: 'PDF抽出・統合', version: '2.0.14', key: null, heading: 'ページを選んでもサムネイルが消えないように修正', phrase: 'すべてのサムネイルが「…」に戻り', header: null },
         { tool: '図面管理', version: '0.3.0', key: 'drawingSet', heading: '図面一式のチェックと判断記録を追加', phrase: '図面番号の重複、表題欄の未確定項目', header: 'drawing-set' },
-        { tool: 'PDF加工', version: '1.5.1', key: 'tools', heading: '高さの低いウィンドウでも「実行開始」まで操作可能に', phrase: '高さの低いウィンドウでも「実行開始」', header: 'processor' },
+        { tool: 'PDF加工', version: '1.5.1', key: null, heading: '高さの低いウィンドウでも「実行開始」まで操作可能に', phrase: '高さの低いウィンドウでも「実行開始」', header: null },
         { tool: 'PDF比較', version: '1.2.1', key: 'comparator', heading: '回転設定がそろった図面を本来の向きで表示', phrase: '回転設定だけの違いは差分として数えません', header: 'comparator' },
     ];
     for (const [offset, entry] of previous.entries()) {
         const heads = entryOf(entry.tool, entry.version);
         const declared = entry.key ? declaredOf(entry.key) : null;
-        check(`${entry.tool} v${entry.version}: the 2026/11/13 entry sits right after the newest`,
-            heads.length === 1 && releaseHeads[offset + 1] === heads[0] && heads[0].startsWith('2026/11/13')
+        check(`${entry.tool} v${entry.version}: the 2026/11/13 entry sits right after the newest date`,
+            heads.length === 1 && releaseHeads[offset + newestEntries.length] === heads[0] && heads[0].startsWith('2026/11/13')
             && (entry.key === null
                 || (versions[entry.header] === entry.version && declared?.[1] === entry.version && declared?.[2] === '2026/11/13')),
             heads[0]);
@@ -492,6 +495,17 @@ try {
             cardOf(heads[0]).items.some((item) => item.includes(entry.phrase))
             && !banner.includes(entry.heading) && !banner.includes(`（v${entry.version}）`), banner);
     }
+    // 1.5.2: what used to stop, which pages are left as they were, where they are named, 両方実行, and what still stops.
+    const p152 = cardOf(entryOf('PDF加工', '1.5.2')[0]).items.join('\n');
+    check('the PDF加工 1.5.2 entry: one page it cannot check no longer stops the file, that page is left as it was and named, 両方実行 too, and the rest still stops',
+        p152.includes('これまではPDF全体を加工せずに中止していました') && p152.includes('そのページだけレイヤーを追加せずに元のまま残し')
+        && p152.includes('ほかのページには追加します') && p152.includes('結果の欄にページ番号で表示します') && p152.includes('「理由を見る」')
+        && p152.includes('「両方実行」でも同じです') && p152.includes('モノクロ化はすべてのページに行い')
+        && p152.includes('どのページも確かめられない場合') && p152.includes('これまでどおり理由を表示して中止します'), 'skip');
+    check('the PDF加工 1.5.2 entry stays out of PDF internals and review IDs',
+        p152.length > 0 && !/OCG|OCProperties|BDC|BMC|EMC|XObject|インライン画像|\/DP|pdf\.js|PDF\.js|RF-?\w|LS-\d/.test(p152), 'no internals');
+    check('the PDF加工 guide says a page it cannot check is left as it was and named',
+        p.includes('レイヤーを追加せず元のまま残し、結果の欄にページ番号を表示します'), 'guide');
     // 2.0.15: what now opens, what is left out and told, what a viewer's layer list shows, and what still stops.
     const sm2015 = cardOf(entryOf('PDF抽出・統合', '2.0.15')[0]).items.join('\n');
     check('the PDF抽出・統合 2.0.15 entry: some PDFs now open, the left-out settings are counted on screen, the layer list can shrink, unsafe input still stops',
@@ -506,16 +520,16 @@ try {
         !sm2015.includes('見え方は変わりません') && !banner.includes('見え方'), 'no blanket guarantee');
     const processor150 = entryOf('PDF加工', '1.5.0');
     check('the earlier PDF加工 1.5.0 entry is dated 2026/10/31',
-        processor150.length === 1 && processor150[0].startsWith('2026/10/31') && releaseHeads[5] === processor150[0], releaseHeads[5]);
+        processor150.length === 1 && processor150[0].startsWith('2026/10/31') && releaseHeads[6] === processor150[0], releaseHeads[6]);
     const processor140 = entryOf('PDF加工', '1.4.0');
     check('the earlier PDF加工 1.4.0 entry is dated 2026/10/03',
-        processor140.length === 1 && processor140[0].startsWith('2026/10/03') && releaseHeads[8] === processor140[0], releaseHeads[8]);
+        processor140.length === 1 && processor140[0].startsWith('2026/10/03') && releaseHeads[9] === processor140[0], releaseHeads[9]);
     const drawingSet020 = entryOf('図面管理', '0.2.0');
     check('the earlier 図面管理 0.2.0 entry is dated 2026/10/20',
-        drawingSet020.length === 1 && drawingSet020[0].startsWith('2026/10/20') && releaseHeads[6] === drawingSet020[0], releaseHeads[6]);
+        drawingSet020.length === 1 && drawingSet020[0].startsWith('2026/10/20') && releaseHeads[7] === drawingSet020[0], releaseHeads[7]);
     const drawingSet010 = entryOf('図面管理', '0.1.0');
     check('the earlier 図面管理 0.1.0 entry is dated 2026/10/10',
-        drawingSet010.length === 1 && drawingSet010[0].startsWith('2026/10/10') && releaseHeads[7] === drawingSet010[0], releaseHeads[7]);
+        drawingSet010.length === 1 && drawingSet010[0].startsWith('2026/10/10') && releaseHeads[8] === drawingSet010[0], releaseHeads[8]);
     // 2.0.14 says what was wrong in words a person saw, and that cancelling is unchanged.
     const sm2014 = cardOf(entryOf('PDF抽出・統合', '2.0.14')[0]).items.join('\n');
     check('the PDF抽出・統合 2.0.14 entry: the thumbnails, the tab trip, and that a selection change still cancels an export',
