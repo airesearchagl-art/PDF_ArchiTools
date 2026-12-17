@@ -154,7 +154,10 @@ export function planOperation(
         return refuse(operation, facts, PLAN_STATUS.OPTIONAL_CONTENT_UNSAFE,
             REASON.optionalContent(facts.optionalContent.reason));
     }
-    if (operation === 'layer' && facts.optionalContent.pageContent !== 'closed') {
+    // A page that could not be proven closed is left without the overlay and
+    // named (RF-LS-01); only "the content was not read" refuses here.
+    if (operation === 'layer' && facts.optionalContent.pageContent !== 'closed'
+        && facts.optionalContent.pageContent !== 'partial') {
         return refuse(operation, facts, PLAN_STATUS.OPTIONAL_CONTENT_UNSAFE,
             REASON.optionalContent('ページ内容のマーク付きコンテンツを確認していません。'));
     }

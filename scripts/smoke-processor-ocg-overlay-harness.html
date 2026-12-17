@@ -18,12 +18,14 @@ import {
     PLAN_STATUS,
     ProcessorError,
     checkPageMarkedContent,
+    checkPagesMarkedContent,
     planOperation,
     readSourceFacts,
     readSourceFactsFromDocument,
     runBoth,
     runFlatten,
     runLayer,
+    runLayerWithReport,
     withConfirmation,
 } from '/src/utils/processor/index.ts';
 import { configurePdfWorker } from '/src/utils/pdf-worker-source.ts';
@@ -330,6 +332,27 @@ window.__ocg = {
     } catch (e) {
       return { threw: true, code: e instanceof ProcessorError ? e.code : null, message: String(e?.message ?? e), streams };
     }
+  },
+
+  /** RF-LS-01: plan, then run with the per-page report, as the UI does; the output is kept under `key`. */
+  async runReport(name, settings, key) {
+    const bytes = await bytesOf(name);
+    const facts = await readSourceFacts(bytes.slice());
+    const plan = planOperation(facts, 'layer', { dpi: 150, contrast: 1 });
+    if (plan.status !== PLAN_STATUS.READY) return { ran: false, code: plan.code, reason: plan.reason };
+    try {
+      const out = await runLayerWithReport(bytes.slice(), settings);
+      store.set(key, out.bytes);
+      return { ran: true, bytes: out.bytes.length, skippedPages: out.skippedPages };
+    } catch (e) {
+      return { ran: false, code: e instanceof ProcessorError ? e.code : null, reason: String(e?.message ?? e) };
+    }
+  },
+
+  /** RF-LS-01: the page-by-page check on its own. */
+  async scanPages(name, { limit } = {}) {
+    const doc = await PDFDocument.load(await bytesOf(name), { updateMetadata: false });
+    return checkPagesMarkedContent(doc, { maxDecodedBytes: limit });
   },
 
   /** Facts as Optimizer v2 reads them: from a parsed document, without the page content. */

@@ -42,10 +42,19 @@
  *
  * Nothing is repaired. A page or form that leaves a sequence open is refused,
  * not given the `EMC` it is missing.
+ *
+ * A refusal is a fact about one page (RF-LS-01). `checkPagesMarkedContent`
+ * reads every page and says which ones are closed and which ones it could not
+ * prove so, with the reason for each; the overlay is then drawn on the closed
+ * pages only, and the others are left exactly as they were. The decode limit
+ * is still a stop for the whole document — past it, the pages after it are
+ * not read at all — and so is a document none of whose pages can be proven.
+ * `checkPageMarkedContent` keeps the strict answer: the first page it could
+ * not prove closed.
  */
 import { Inflate } from 'pako';
 import { PDFArray, PDFDict, PDFName, PDFNumber, PDFRawStream, PDFRef } from 'pdf-lib';
-import type { PDFDocument } from 'pdf-lib';
+import type { PDFDocument, PDFPage } from 'pdf-lib';
 import { ProcessorError } from './contracts';
 import { PAKO2 } from './optimize-budget';
 
@@ -64,6 +73,30 @@ const MAX_TOKEN_BYTES = 128;
 export type MarkedContentCheck =
     | { ok: true; pages: number; forms: number; scannedBytes: number }
     | { ok: false; page: number; reason: string };
+
+/** A page the overlay is not drawn on, and why, in the user's language. */
+export interface SkippedPage {
+    /** 1-based. */
+    page: number;
+    reason: string;
+}
+
+/**
+ * The per-page answer. `ok: false` is a stop for the whole document: the
+ * decode limit was passed, or not one page could be proven closed.
+ */
+export type PageMarkedContentCheck =
+    | {
+        ok: true;
+        pages: number;
+        forms: number;
+        scannedBytes: number;
+        /** The 1-based pages proven closed, in order. Never empty. */
+        closedPages: number[];
+        /** The pages that could not be proven closed, in order. */
+        skipped: SkippedPage[];
+    }
+    | { ok: false; page: number; reason: string; skipped: SkippedPage[] };
 
 export interface MarkedContentOptions {
     maxDecodedBytes?: number;
@@ -105,6 +138,8 @@ type ImageToken =
     | { k: 'word'; v: string }
     | { k: 'open' }
     | { k: 'close' }
+    | { k: 'dictOpen' }
+    | { k: 'dictClose' }
     | { k: 'other' };
 
 const unreadable = (detail: string) => new ContentRefusal(`ページ内容を読み取れません（${detail}）。`);
@@ -124,16 +159,27 @@ function imageExtent(tokens: ImageToken[]): { kind: 'bytes'; length: number } | 
         i += 1;
         if (i >= tokens.length) throw inlineImage('値のないキーがあります');
         const value: ImageToken[] = [];
-        if (tokens[i].k === 'open') {
-            let depth = 0;
+        if (tokens[i].k === 'open' || tokens[i].k === 'dictOpen') {
+            // An array, or a dictionary such as /DP << /K -1 /Columns 8 >>
+            // (RF-LS-01): one value, to its matching close, nested either way.
+            const stack: ImageToken['k'][] = [];
             do {
                 const t = tokens[i];
-                if (t.k === 'open') depth += 1;
-                if (t.k === 'close') depth -= 1;
+                if (t.k === 'open' || t.k === 'dictOpen') stack.push(t.k);
+                if (t.k === 'close' || t.k === 'dictClose') {
+                    const opened = stack.pop();
+                    if (opened !== (t.k === 'close' ? 'open' : 'dictOpen')) {
+                        throw inlineImage('配列または辞書の閉じ方が対応していません');
+                    }
+                }
                 value.push(t);
                 i += 1;
-            } while (depth > 0 && i < tokens.length);
-            if (depth !== 0) throw inlineImage('閉じていない配列があります');
+            } while (stack.length > 0 && i < tokens.length);
+            if (stack.length !== 0) {
+                throw inlineImage(stack.includes('dictOpen') ? '閉じていない辞書があります' : '閉じていない配列があります');
+            }
+        } else if (tokens[i].k === 'close' || tokens[i].k === 'dictClose') {
+            throw inlineImage('配列または辞書の閉じ方が対応していません');
         } else {
             value.push(tokens[i]);
             i += 1;
@@ -272,7 +318,7 @@ class MarkedContentReader {
                     // `<<` opens a dictionary; anything else began a hex string.
                     if (b === 0x3c) {
                         this.state = State.Normal;
-                        this.imageToken({ k: 'other' });
+                        this.imageToken({ k: 'dictOpen' });
                     } else {
                         this.state = State.Hex;
                         this.imageToken({ k: 'other' });
@@ -282,7 +328,7 @@ class MarkedContentReader {
                 case State.GreaterThan:
                     if (b !== 0x3e) throw unreadable('対応のない「>」があります');
                     this.state = State.Normal;
-                    this.imageToken({ k: 'other' });
+                    this.imageToken({ k: 'dictClose' });
                     break;
                 case State.Name:
                     if (isWhite(b) || isDelimiter(b)) {
@@ -588,24 +634,11 @@ function readForm(
     walk.proven.add(key);
 }
 
-/**
- * Read every page's content, and every Form XObject it paints, and answer
- * whether all of it closes its marked content (RF-IR01-01, RF-IR01-R2-01).
- *
- * The page and each form are separate units: a form must close what it opens
- * inside itself. The decode limit covers pages and forms together.
- *
- * Never returns `ok` for anything it could not read to the end. The caller's
- * cancellation check (`beforeStream`) is the only exception it lets through.
- */
-export function checkPageMarkedContent(
-    doc: PDFDocument,
-    options: MarkedContentOptions = {},
-): MarkedContentCheck {
-    const limit = options.maxDecodedBytes ?? MAX_PAGE_CONTENT_SCAN_BYTES;
-    const walk: Walk = {
+/** A fresh walk over one document, with the limits the options set. */
+function newWalk(doc: PDFDocument, options: MarkedContentOptions): Walk {
+    return {
         doc,
-        limit,
+        limit: options.maxDecodedBytes ?? MAX_PAGE_CONTENT_SCAN_BYTES,
         scanned: 0,
         maxDepth: options.maxFormDepth ?? MAX_FORM_DEPTH,
         maxChecks: options.maxFormChecks ?? MAX_FORM_CHECKS,
@@ -614,29 +647,103 @@ export function checkPageMarkedContent(
         proven: new Set(),
         environments: new Map(),
     };
+}
+
+/**
+ * One page, and every form it paints. `null` is closed; a string is why it
+ * could not be proven so. The decode limit and the caller's cancellation come
+ * out as themselves, because neither is a fact about this page alone.
+ *
+ * A form is added to `proven` only once it and everything it paints are read
+ * to the end, so a page that fails part-way leaves no proof behind for another
+ * page to lean on.
+ */
+function readPage(walk: Walk, page: PDFPage, p: number): string | null {
+    try {
+        const painted = readUnit(walk, contentStreams(walk.doc, page.node.get(PDFName.of('Contents'))), 'ページ内容');
+        const resources = resourcesOf(walk.doc, page.node.getInheritableAttribute(PDFName.of('Resources')), 'ページ');
+        readPainted(walk, painted, resources, [], 0);
+        return null;
+    } catch (error) {
+        if (error instanceof OverLimit) throw error;
+        if (error instanceof ContentRefusal) return `${p + 1}ページ目: ${error.message}`;
+        // The caller's cancellation is not a fact about the document.
+        if (error instanceof ProcessorError) throw error;
+        // Anything else — a reference pdf-lib cannot follow, pako giving up
+        // inside `push` — is content this check did not read to the end.
+        return `${p + 1}ページ目: ページ内容を読み取れません。`;
+    }
+}
+
+const overLimitReason = (p: number, limit: number) => `${p + 1}ページ目: ページ内容と、ページから呼び出される図形の内容の展開後の大きさが、`
+    + `確認できる上限（${Math.round(limit / 1024 / 1024)} MiB）を超えます。`;
+
+/**
+ * Read every page's content, and every Form XObject it paints, and answer
+ * whether all of it closes its marked content (RF-IR01-01, RF-IR01-R2-01).
+ *
+ * The strict answer: the first page that cannot be proven closed refuses the
+ * document. The page and each form are separate units: a form must close what
+ * it opens inside itself. The decode limit covers pages and forms together.
+ *
+ * Never returns `ok` for anything it could not read to the end. The caller's
+ * cancellation check (`beforeStream`) is the only exception it lets through.
+ */
+export function checkPageMarkedContent(
+    doc: PDFDocument,
+    options: MarkedContentOptions = {},
+): MarkedContentCheck {
+    const walk = newWalk(doc, options);
     const pages = doc.getPages();
     for (let p = 0; p < pages.length; p += 1) {
+        let reason: string | null;
         try {
-            const page = pages[p];
-            const painted = readUnit(walk, contentStreams(doc, page.node.get(PDFName.of('Contents'))), 'ページ内容');
-            const resources = resourcesOf(doc, page.node.getInheritableAttribute(PDFName.of('Resources')), 'ページ');
-            readPainted(walk, painted, resources, [], 0);
+            reason = readPage(walk, pages[p], p);
         } catch (error) {
-            if (error instanceof OverLimit) {
-                return {
-                    ok: false,
-                    page: p + 1,
-                    reason: `${p + 1}ページ目: ページ内容と、ページから呼び出される図形の内容の展開後の大きさが、`
-                        + `確認できる上限（${Math.round(limit / 1024 / 1024)} MiB）を超えます。`,
-                };
-            }
-            if (error instanceof ContentRefusal) return { ok: false, page: p + 1, reason: `${p + 1}ページ目: ${error.message}` };
-            // The caller's cancellation is not a fact about the document.
-            if (error instanceof ProcessorError) throw error;
-            // Anything else — a reference pdf-lib cannot follow, pako giving up
-            // inside `push` — is content this check did not read to the end.
-            return { ok: false, page: p + 1, reason: `${p + 1}ページ目: ページ内容を読み取れません。` };
+            if (error instanceof OverLimit) return { ok: false, page: p + 1, reason: overLimitReason(p, walk.limit) };
+            throw error;
         }
+        if (reason !== null) return { ok: false, page: p + 1, reason };
     }
     return { ok: true, pages: pages.length, forms: walk.checks, scannedBytes: walk.scanned };
+}
+
+/**
+ * The same check, page by page (RF-LS-01): every page is read, and each one
+ * that cannot be proven closed is named with its reason instead of refusing
+ * the document. The overlay is drawn on `closedPages` only.
+ *
+ * Still a stop for the whole document: passing the decode limit (the pages
+ * after it are not read), and a document none of whose pages is closed. The
+ * caller's cancellation comes out as itself.
+ */
+export function checkPagesMarkedContent(
+    doc: PDFDocument,
+    options: MarkedContentOptions = {},
+): PageMarkedContentCheck {
+    const walk = newWalk(doc, options);
+    const pages = doc.getPages();
+    const closedPages: number[] = [];
+    const skipped: SkippedPage[] = [];
+    for (let p = 0; p < pages.length; p += 1) {
+        let reason: string | null;
+        try {
+            reason = readPage(walk, pages[p], p);
+        } catch (error) {
+            if (error instanceof OverLimit) {
+                return { ok: false, page: p + 1, reason: overLimitReason(p, walk.limit), skipped };
+            }
+            throw error;
+        }
+        if (reason === null) closedPages.push(p + 1);
+        else skipped.push({ page: p + 1, reason });
+    }
+    if (closedPages.length === 0) {
+        const first = skipped[0];
+        const reason = skipped.length > 1
+            ? `${first.reason}（ほかの${skipped.length - 1}ページも確認できません）`
+            : first?.reason ?? 'ページがありません。';
+        return { ok: false, page: first?.page ?? 0, reason, skipped };
+    }
+    return { ok: true, pages: pages.length, forms: walk.checks, scannedBytes: walk.scanned, closedPages, skipped };
 }

@@ -23,7 +23,8 @@ import {
 import { RASTER_ENCODING } from './planner';
 import { marginInPlace } from './margin-transform';
 import type { MarginOptions } from './margin-transform';
-import { addOverlayGroup, assertPageContentClosed, drawInGroup } from './optional-content';
+import { addOverlayGroup, drawInGroup, pagesForOverlay } from './optional-content';
+import type { SkippedPage } from './marked-content';
 
 export interface FlattenSettings {
     dpi: number;
@@ -158,6 +159,13 @@ export async function runFlatten(
     return saved;
 }
 
+/** 半透明レイヤ追加's output and the pages it left as they were (RF-LS-01). */
+export interface LayerResult {
+    bytes: Uint8Array;
+    /** The pages left as they were, without the overlay, and why. */
+    skippedPages: SkippedPage[];
+}
+
 /**
  * 半透明レイヤ追加, over the page anyone can see — and in a layer of its own.
  *
@@ -177,20 +185,30 @@ export async function runFlatten(
  * page's own content, stay outside it (`optional-content.ts`). It is still page
  * content, not an annotation, so nothing is added to `/Annots` and annotations
  * stay shown above it whether the group is on or off.
+ *
+ * RF-LS-01: a page whose content cannot be proven closed is not drawn on and
+ * not touched; it is named in `skippedPages`, with the reason, so the person
+ * is told which pages kept no overlay. The document is refused only when no
+ * page can take the overlay, or the decode limit is passed. The runner reads
+ * the pages itself rather than trusting a plan.
  */
-export async function runLayer(
+export async function runLayerWithReport(
     bytes: Uint8Array,
     settings: LayerSettings,
     token?: RunToken,
-): Promise<Uint8Array> {
+): Promise<LayerResult> {
     const doc = await PDFDocument.load(bytes, { updateMetadata: false });
     const { r, g, b } = hexToRgb(settings.color);
     // Read before anything is written: a page that leaves marked content open
     // would take the overlay inside it, whatever layer that is (RF-IR01-01).
-    assertPageContentClosed(doc, () => check(token));
+    const { closedPages, skipped } = pagesForOverlay(doc, () => check(token));
+    const drawOn = new Set(closedPages);
     const { ref: group } = addOverlayGroup(doc);
-    for (const page of doc.getPages()) {
+    const pages = doc.getPages();
+    for (let index = 0; index < pages.length; index += 1) {
         check(token);
+        if (!drawOn.has(index + 1)) continue;
+        const page = pages[index];
         const media = page.getMediaBox();
         const crop = page.getCropBox();
         const x = Math.max(media.x, crop.x);
@@ -208,7 +226,16 @@ export async function runLayer(
         }));
     }
     check(token);
-    return doc.save({ useObjectStreams: false });
+    return { bytes: await doc.save({ useObjectStreams: false }), skippedPages: skipped };
+}
+
+/** 半透明レイヤ追加, bytes only, for the call sites that do not report skipped pages. */
+export async function runLayer(
+    bytes: Uint8Array,
+    settings: LayerSettings,
+    token?: RunToken,
+): Promise<Uint8Array> {
+    return (await runLayerWithReport(bytes, settings, token)).bytes;
 }
 
 /**
@@ -257,14 +284,23 @@ export async function runMargin(
  * the corrected one. The overlay is a switchable layer here too, but switching
  * it off shows the monochrome pages, not the source's colours or structure.
  */
+export async function runBothWithReport(
+    bytes: Uint8Array,
+    flatten: FlattenSettings,
+    layer: LayerSettings,
+    token?: RunToken,
+): Promise<LayerResult> {
+    const flattened = await runFlatten(bytes, 'monochrome', flatten, token);
+    return runLayerWithReport(flattened, layer, token);
+}
+
 export async function runBoth(
     bytes: Uint8Array,
     flatten: FlattenSettings,
     layer: LayerSettings,
     token?: RunToken,
 ): Promise<Uint8Array> {
-    const flattened = await runFlatten(bytes, 'monochrome', flatten, token);
-    return runLayer(flattened, layer, token);
+    return (await runBothWithReport(bytes, flatten, layer, token)).bytes;
 }
 
 /**

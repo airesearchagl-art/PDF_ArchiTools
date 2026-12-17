@@ -51,10 +51,14 @@ async function newDoc(title) {
  * @param expect `ready`, or the plan code the planner must refuse with
  * @param reason a phrase the refusal must contain
  */
-async function write(name, doc, note, expect = 'ready', reason = null) {
+/**
+ * `expect`: 'ready', 'partial' (the overlay goes on every page but `skipped`,
+ * 1-based, which are left as they were — RF-LS-01), or the refusal's code.
+ */
+async function write(name, doc, note, expect = 'ready', reason = null, skipped = null) {
     const bytes = await doc.save({ useObjectStreams: false });
     fs.writeFileSync(path.join(OUT, `${name}.pdf`), bytes);
-    corpus.push({ name, bytes: bytes.length, note, expect, reason });
+    corpus.push({ name, bytes: bytes.length, note, expect, reason, ...(skipped ? { skipped } : {}) });
     return bytes;
 }
 
@@ -541,7 +545,7 @@ const MAX_FORM_CHECKS = 2000;
  * { content, resources: { xobjects: {Name: key}, props: [group key] } | null, flate, subtype };
  * `resources: null` writes a form with no /Resources of its own.
  */
-async function formFixture(name, title, { forms, pages, groups = {}, ocProperties = null, note, expect = 'ready', reason = null }) {
+async function formFixture(name, title, { forms, pages, groups = {}, ocProperties = null, note, expect = 'ready', reason = null, skipped = null }) {
     const doc = await PDFDocument.create({ updateMetadata: false });
     doc.setTitle(title);
     doc.setCreationDate(FIXED_DATE);
@@ -574,7 +578,7 @@ async function formFixture(name, title, { forms, pages, groups = {}, ocPropertie
         page.node.set(PDFName.of('Resources'), doc.context.obj(p.noResources ? {} : resourcesOf(p.resources)));
     }
     if (ocProperties) doc.catalog.set(PDFName.of('OCProperties'), doc.context.obj(ocProperties(g)));
-    await write(name, doc, note, expect, reason);
+    await write(name, doc, note, expect, reason, skipped);
 }
 
 const BLUE_BOX = 'q 0.1 0.1 0.9 rg 300 600 200 100 re f Q';
@@ -736,7 +740,8 @@ await formFixture('form-env-differs', 'One form, two environments', {
         { content: paint('Fm0'), resources: { xobjects: { Fm0: 'Fm0', Inner: 'InnerBad' } } },
     ],
     note: 'the same resource-less Fm0 on two pages: /Inner is a closed form on page 1 and an open one on page 2',
-    expect: 'OPTIONAL_CONTENT_UNSAFE', reason: '2ページ目',
+    // RF-LS-01: page 2 alone is left without the overlay; page 1 takes it.
+    expect: 'partial', reason: 'Form XObject /Inner', skipped: [2],
 });
 await formFixture('form-image-ok', 'An image XObject', {
     forms: { Im0: { content: '\u0080', subtype: 'Image' } },
@@ -760,6 +765,80 @@ await formFixture('form-ps-unsupported', 'A PostScript XObject', {
         expect: 'OPTIONAL_CONTENT_UNSAFE', reason: '上限',
     });
 }
+
+// ---------------------------------------------------------------------------
+// RF-LS-01: a page that cannot be proven closed is left without the overlay;
+// the other pages take it. A real drawing stopped the whole document on one
+// page holding an inline image with a /DP << … >> dictionary: the dictionary
+// was misread ("辞書のキーが名前ではありません"), and the image is compressed,
+// so that page can never be proven closed — but the rest can.
+// ---------------------------------------------------------------------------
+
+/** A document whose page `i` has /Contents exactly `pageStreams[i]` (one string per page). */
+async function handWrittenPages(name, title, pageStreams, { groups = {}, ocProperties = null, note, expect = 'ready', reason = null, skipped = null }) {
+    const doc = await PDFDocument.create({ updateMetadata: false });
+    doc.setTitle(title);
+    doc.setCreationDate(FIXED_DATE);
+    doc.setModificationDate(FIXED_DATE);
+    const refs = {};
+    for (const [key, label] of Object.entries(groups)) refs[key] = newGroup(doc, label);
+    for (const content of pageStreams) {
+        const page = doc.addPage([A4.w, A4.h]);
+        page.node.set(PDFName.of('Contents'), doc.context.obj([doc.context.register(doc.context.stream(content, {}))]));
+        page.node.set(PDFName.of('Resources'), doc.context.obj({
+            Font: { F1: doc.context.obj(HELVETICA) },
+            ...(Object.keys(refs).length ? { Properties: refs } : {}),
+        }));
+    }
+    if (ocProperties) doc.catalog.set(PDFName.of('OCProperties'), doc.context.obj(ocProperties(refs)));
+    await write(name, doc, note, expect, reason, skipped);
+}
+
+/** A 2×2 gray image, deflated, as latin1 text — checked to hold no "EI" a reader could stop at. */
+const FLATE_2X2 = (() => {
+    const data = zlib.deflateSync(Buffer.from([0x00, 0x80, 0x80, 0xff])).toString('latin1');
+    if (/EI/.test(data)) throw new Error('the deflated test image happens to contain "EI"; change its samples');
+    return data;
+})();
+const INLINE_DP_FLATE = `q 40 0 0 40 300 640 cm BI /W 2 /H 2 /BPC 8 /CS /G /F /Fl /DP << /Predictor 1 /Columns 2 >> ID ${FLATE_2X2} EI Q`;
+const INLINE_DP_CCITT = 'q 40 0 0 40 300 640 cm BI /W 8 /H 1 /BPC 1 /IM true /F /CCF /DP << /K -1 /Columns 8 /BlackIs1 true >> ID ÿ EI Q';
+const pageText = (n) => `BT /F1 12 Tf 72 740 Td (PAGE-${n}) Tj ET`;
+
+await handWritten('mc-inline-dp-dict-ok', 'MC inline image with a /DP dictionary', [
+    `${BASE_DRAWING}\nq 80 0 0 10 300 640 cm BI /W 8 /H 1 /BPC 8 /CS /G /DP << /Predictor 1 /Nested [1 << /Deep 2 >>] >> ID  EMC BDC EI Q\n`,
+], {
+    note: 'an uncompressed inline image whose /DP is a dictionary, nested with an array and a dictionary; its data spells " EMC BDC"',
+});
+await handWritten('mc-inline-dict-unbalanced', 'MC inline image with a dictionary closed by ]', [
+    `${BASE_DRAWING}\nq 80 0 0 10 300 640 cm BI /W 8 /H 1 /BPC 8 /CS /G /DP << /Predictor 1 ] ID  EMC BDC EI Q\n`,
+], {
+    note: 'an inline image whose /DP dictionary is closed by "]"',
+    expect: 'OPTIONAL_CONTENT_UNSAFE', reason: '閉じ方',
+});
+await handWrittenPages('pages-inline-dp-skip', 'Three pages, the second with a compressed inline image', [
+    `${BASE_DRAWING}\n${pageText(1)}\n`,
+    `${BASE_DRAWING}\n${pageText(2)}\n${INLINE_DP_FLATE}\n`,
+    `${BASE_DRAWING}\n${pageText(3)}\n`,
+], {
+    note: 'the reported shape: page 2 paints a deflated inline image with a /DP dictionary; pages 1 and 3 take the overlay',
+    expect: 'partial', reason: '圧縮された画像（/Fl）', skipped: [2],
+});
+await handWrittenPages('pages-unclosed-bdc-skip', 'Three pages, the second leaving an OFF layer open', [
+    `${BASE_DRAWING}\n${pageText(1)}\n`,
+    `${BASE_DRAWING}\n${pageText(2)}\n/OC /Old BDC\n${'q 0.1 0.1 0.9 rg 300 600 200 100 re f Q'}\n`,
+    `${BASE_DRAWING}\n${pageText(3)}\n`,
+], {
+    groups: OLD_LAYER, ocProperties: oldOff,
+    note: 'page 2 opens an OFF layer and never closes it: it is skipped, and the overlay never goes inside it',
+    expect: 'partial', reason: '閉じていない', skipped: [2],
+});
+await handWrittenPages('pages-all-skip', 'Two pages, both with a CCITT inline image', [
+    `${BASE_DRAWING}\n${pageText(1)}\n${INLINE_DP_CCITT}\n`,
+    `${BASE_DRAWING}\n${pageText(2)}\n${INLINE_DP_CCITT}\n`,
+], {
+    note: 'no page can be proven closed: the document is refused, as before',
+    expect: 'OPTIONAL_CONTENT_UNSAFE', reason: 'ほかの1ページ',
+});
 
 fs.writeFileSync(path.join(OUT, 'corpus.json'), `${JSON.stringify({ overlayName: OVERLAY_NAME, files: corpus }, null, 2)}\n`);
 console.log(`wrote ${corpus.length} fixtures to ${path.relative(ROOT, OUT)}`);

@@ -148,8 +148,14 @@ export interface SourceFacts {
         state: 'none' | 'read' | 'unreadable';
         groupCount: number;
         reason: string | null;
-        /** Every page's content read, and no marked content left open (RF-IR01-01). */
-        pageContent: 'closed' | 'unchecked';
+        /**
+         * Every page's content read, and no marked content left open (RF-IR01-01).
+         * `partial`: some pages could not be proven closed; the overlay goes on
+         * the others and those are left as they were (RF-LS-01).
+         */
+        pageContent: 'closed' | 'partial' | 'unchecked';
+        /** The pages the overlay would not be drawn on, and why. Empty unless `partial`. */
+        skippedPages: { page: number; reason: string }[];
     };
     /** Visible page geometry, in points, after /Rotate. */
     pages: { widthPt: number; heightPt: number }[];
