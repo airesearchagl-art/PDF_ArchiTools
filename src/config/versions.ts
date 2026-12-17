@@ -41,7 +41,7 @@ export const TOOL_VERSIONS: Record<string, ToolVersion> = {
     },
     splitMerge: {
         version: '2.0.15',
-        lastUpdate: '2026/11/15',
+        lastUpdate: '2026/12/17',
         changelog: '安全上の上限値を、B4の人間判断に基づく採用済みv1ポリシーへ切り替え'
             + '（暫定値のまま運用していた状態を終了。上限値そのものはより慎重な数値に変更）。'
             + '出力上限はProcessorと同じ256MiBの値を採用しつつ、両者は独立したポリシーとして別々に管理。'

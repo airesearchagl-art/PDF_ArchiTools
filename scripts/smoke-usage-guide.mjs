@@ -461,14 +461,14 @@ try {
         .filter((s) => s.includes('最近の更新')));
     const banner = banners[0] ?? '';
     check('there is one 最近の更新 banner', banners.length === 1, `${banners.length}`);
-    // The newest date (2026/11/15) is PDF抽出・統合 2.0.15 alone, so it alone is in 最近の更新.
+    // The newest date (2026/12/17) is PDF抽出・統合 2.0.15 alone, so it alone is in 最近の更新.
     const newest = { tool: 'PDF抽出・統合', version: '2.0.15', key: 'splitMerge', heading: 'レイヤーを含む一部のPDFで抽出・統合の対応を改善', phrase: 'レイヤー一覧に登録されていないレイヤーを含む一部のPDF', header: 'split-merge' };
     {
         const heads = entryOf(newest.tool, newest.version);
         const declared = declaredOf(newest.key);
         check(`${newest.tool}: header, current version and latest history agree`,
-            heads.length === 1 && releaseHeads[0] === heads[0] && heads[0].startsWith('2026/11/15')
-            && versions[newest.header] === newest.version && declared?.[1] === newest.version && declared?.[2] === '2026/11/15', heads[0]);
+            heads.length === 1 && releaseHeads[0] === heads[0] && heads[0].startsWith('2026/12/17')
+            && versions[newest.header] === newest.version && declared?.[1] === newest.version && declared?.[2] === '2026/12/17', heads[0]);
         check(`${newest.tool}: its change is described in both the banner and its release entry`,
             banner.includes(`${newest.tool}：${newest.heading}（v${newest.version}）`)
             && cardOf(heads[0]).items.some((item) => item.includes(newest.phrase)), banner);

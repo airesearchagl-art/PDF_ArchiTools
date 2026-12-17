@@ -26,7 +26,7 @@ interface ReleaseNote {
 
 const releaseHistory: ReleaseNote[] = [
     {
-        date: '2026/11/15',
+        date: '2026/12/17',
         tool: 'PDF抽出・統合',
         version: '2.0.15',
         headline: 'レイヤーを含む一部のPDFで抽出・統合の対応を改善',

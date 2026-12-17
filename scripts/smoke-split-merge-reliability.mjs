@@ -2345,7 +2345,7 @@ try {
                 JSON.stringify(t.told));
         }
         // A correct share through the production runner: both sharing pages,
-        // one of them alone, and two sources each with their own share.
+        // one of them alone, and all three pages (the third has its own empty /Resources).
         for (const [selection, witnesses] of [[[0, 1], 2], [[1], 1], [[0, 1, 2], 2]]) {
             const r = await call('ocuExtract', 'ocu-shared-res', selection);
             check(`ocu-shared-res ${JSON.stringify(selection)}: a correct shared /Resources is extracted (${witnesses} unregistered use(s) expected)`,
