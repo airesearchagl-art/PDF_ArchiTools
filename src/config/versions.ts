@@ -31,7 +31,7 @@ export const TOOL_VERSIONS: Record<string, ToolVersion> = {
     },
     tools: {
         version: '1.5.2',
-        lastUpdate: '2026/12/17',
+        lastUpdate: '2026/12/18',
         changelog: '「半透明レイヤ追加」で、内容を安全に確かめられないページがあっても全体を中止せず、'
             + 'そのページだけ元のまま残してほかのページに追加するようにしました。残したページは結果の欄に表示します。'
     },

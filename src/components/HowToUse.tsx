@@ -26,7 +26,7 @@ interface ReleaseNote {
 
 const releaseHistory: ReleaseNote[] = [
     {
-        date: '2026/12/17',
+        date: '2026/12/18',
         tool: 'PDF加工',
         version: '1.5.2',
         headline: '半透明レイヤ追加で、確かめられないページだけ元のまま残して続行',

@@ -461,22 +461,26 @@ try {
         .filter((s) => s.includes('最近の更新')));
     const banner = banners[0] ?? '';
     check('there is one 最近の更新 banner', banners.length === 1, `${banners.length}`);
-    // The newest date (2026/12/17) has PDF加工 1.5.2 and PDF抽出・統合 2.0.15, in that order, and both are in 最近の更新.
+    // The newest date (2026/12/18) has only PDF加工 1.5.2, and it is in 最近の更新.
+    // PDF抽出・統合 2.0.15 (2026/12/17) is now one date back: right after it in the history, no longer in the banner.
     const newestEntries = [
-        { tool: 'PDF加工', version: '1.5.2', key: 'tools', heading: '半透明レイヤ追加で、確かめられないページだけ元のまま残して続行', phrase: 'そのページだけレイヤーを追加せずに元のまま残し', header: 'processor' },
-        { tool: 'PDF抽出・統合', version: '2.0.15', key: 'splitMerge', heading: 'レイヤーを含む一部のPDFで抽出・統合の対応を改善', phrase: 'レイヤー一覧に登録されていないレイヤーを含む一部のPDF', header: 'split-merge' },
+        { tool: 'PDF加工', version: '1.5.2', key: 'tools', date: '2026/12/18', inBanner: true, heading: '半透明レイヤ追加で、確かめられないページだけ元のまま残して続行', phrase: 'そのページだけレイヤーを追加せずに元のまま残し', header: 'processor' },
+        { tool: 'PDF抽出・統合', version: '2.0.15', key: 'splitMerge', date: '2026/12/17', inBanner: false, heading: 'レイヤーを含む一部のPDFで抽出・統合の対応を改善', phrase: 'レイヤー一覧に登録されていないレイヤーを含む一部のPDF', header: 'split-merge' },
     ];
     for (const [offset, newest] of newestEntries.entries()) {
         const heads = entryOf(newest.tool, newest.version);
         const declared = declaredOf(newest.key);
-        check(`${newest.tool}: header, current version and latest history agree`,
-            heads.length === 1 && releaseHeads[offset] === heads[0] && heads[0].startsWith('2026/12/17')
-            && versions[newest.header] === newest.version && declared?.[1] === newest.version && declared?.[2] === '2026/12/17', heads[0]);
-        check(`${newest.tool}: its change is described in both the banner and its release entry`,
-            banner.includes(`${newest.tool}：${newest.heading}（v${newest.version}）`)
+        check(`${newest.tool}: header, current version and latest history agree (${newest.date})`,
+            heads.length === 1 && releaseHeads[offset] === heads[0] && heads[0].startsWith(newest.date)
+            && versions[newest.header] === newest.version && declared?.[1] === newest.version && declared?.[2] === newest.date, heads[0]);
+        const inBanner = banner.includes(`${newest.tool}：${newest.heading}（v${newest.version}）`);
+        check(newest.inBanner
+            ? `${newest.tool}: its change is described in both the banner and its release entry`
+            : `${newest.tool}: its release entry keeps its change, and the banner no longer lists it`,
+            (newest.inBanner ? inBanner : !inBanner && !banner.includes(newest.heading))
             && cardOf(heads[0]).items.some((item) => item.includes(newest.phrase)), banner);
     }
-    // 2026/11/13 is now one date back: still in the history in the same order, no longer in the banner.
+    // 2026/11/13 is now further back: still in the history in the same order, not in the banner.
     const previous = [
         { tool: 'PDF抽出・統合', version: '2.0.14', key: null, heading: 'ページを選んでもサムネイルが消えないように修正', phrase: 'すべてのサムネイルが「…」に戻り', header: null },
         { tool: '図面管理', version: '0.3.0', key: 'drawingSet', heading: '図面一式のチェックと判断記録を追加', phrase: '図面番号の重複、表題欄の未確定項目', header: 'drawing-set' },
@@ -486,7 +490,7 @@ try {
     for (const [offset, entry] of previous.entries()) {
         const heads = entryOf(entry.tool, entry.version);
         const declared = entry.key ? declaredOf(entry.key) : null;
-        check(`${entry.tool} v${entry.version}: the 2026/11/13 entry sits right after the newest date`,
+        check(`${entry.tool} v${entry.version}: the 2026/11/13 entry sits right after the 2026/12 entries`,
             heads.length === 1 && releaseHeads[offset + newestEntries.length] === heads[0] && heads[0].startsWith('2026/11/13')
             && (entry.key === null
                 || (versions[entry.header] === entry.version && declared?.[1] === entry.version && declared?.[2] === '2026/11/13')),
